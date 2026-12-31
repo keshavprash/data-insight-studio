@@ -1,35 +1,74 @@
-from flask import Flask, request, jsonify, send_from_directory
-import pandas as pd
-from io import BytesIO
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import csv, io, json, os, statistics
 
-app = Flask(__name__)
-app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024
+ROOT = Path(__file__).parent
 
-@app.get('/')
-def home():
-    return send_from_directory('.', 'index.html')
+def analyze(text):
+    reader = csv.DictReader(io.StringIO(text))
+    names = reader.fieldnames
+    if not names or len(set(names)) != len(names) or any(not name for name in names):
+        raise ValueError('CSV needs unique, nonempty headers')
+    rows = list(reader)
+    if not rows:
+        raise ValueError('CSV is empty')
+    if len(rows) > 100000 or any(None in row for row in rows):
+        raise ValueError('CSV has too many rows or inconsistent columns')
+    columns, stats = [], {}
+    numeric_columns = []
+    for name in names:
+        values = [row[name] for row in rows]
+        filled = [v for v in values if v not in ('', None)]
+        numbers = []
+        try:
+            numbers = [float(v) for v in filled]
+            if not all(abs(n) < float('inf') for n in numbers):
+                raise ValueError()
+            kind = 'number' if filled else 'text'
+        except ValueError:
+            kind = 'text'
+        columns.append({'name': name, 'type': kind, 'missing': len(values) - len(filled), 'unique': len(set(filled))})
+        if kind == 'number':
+            numeric_columns.append(name)
+            stats[name] = {'mean': round(statistics.mean(numbers), 3), 'min': min(numbers), 'max': max(numbers)}
+    chart = {'labels': [], 'values': [], 'title': ''}
+    if numeric_columns:
+        name = numeric_columns[0]
+        chart = {'labels': [str(i + 1) for i in range(min(len(rows), 20))], 'values': [float(row[name]) if row[name] else None for row in rows[:20]], 'title': name + ' (first 20 rows)'}
+    return {'rows': len(rows), 'columns': columns, 'stats': stats, 'preview': rows[:10], 'chart': chart}
 
-@app.post('/api/analyze')
-def analyze():
-    upload = request.files.get('file')
-    if not upload or not upload.filename.lower().endswith('.csv'):
-        return jsonify(error='Choose a CSV file.'), 400
-    try:
-        df = pd.read_csv(BytesIO(upload.read()))
-        if df.empty or len(df.columns) == 0:
-            return jsonify(error='CSV is empty.'), 400
-        if len(df) > 100000:
-            return jsonify(error='Limit is 100,000 rows.'), 400
-        numeric = df.select_dtypes(include='number')
-        columns = [{'name': str(c), 'type': str(df[c].dtype), 'missing': int(df[c].isna().sum()), 'unique': int(df[c].nunique())} for c in df.columns]
-        stats = {str(c): {'mean': round(float(numeric[c].mean()), 3) if numeric[c].notna().any() else None, 'min': round(float(numeric[c].min()), 3) if numeric[c].notna().any() else None, 'max': round(float(numeric[c].max()), 3) if numeric[c].notna().any() else None} for c in numeric.columns}
-        chart = {'labels': [], 'values': [], 'title': ''}
-        if len(numeric.columns):
-            col = numeric.columns[0]
-            chart = {'labels': [str(x) for x in range(1, min(len(df), 20)+1)], 'values': [None if pd.isna(x) else float(x) for x in df[col].head(20)], 'title': str(col) + ' (first 20 rows)'}
-        return jsonify(rows=len(df), columns=columns, stats=stats, preview=df.head(10).fillna('').astype(str).to_dict(orient='records'), chart=chart)
-    except (ValueError, pd.errors.ParserError, UnicodeDecodeError) as exc:
-        return jsonify(error='Could not parse CSV: ' + str(exc)), 400
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, status, data):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path != '/':
+            return self.reply(404, {'error': 'Not found'})
+        body = (ROOT / 'index.html').read_bytes()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path != '/api/analyze':
+            return self.reply(404, {'error': 'Not found'})
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if size < 1 or size > 5 * 1024 * 1024:
+                raise ValueError('CSV must be 1 byte to 5 MB')
+            text = self.rfile.read(size).decode('utf-8-sig')
+            return self.reply(200, analyze(text))
+        except (ValueError, UnicodeDecodeError, csv.Error, TypeError) as error:
+            return self.reply(400, {'error': str(error)})
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    port = int(os.environ.get('PORT', '5000'))
+    print(f'http://localhost:{port}')
+    ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()

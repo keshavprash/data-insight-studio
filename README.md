@@ -1,17 +1,14 @@
 # Data Insight Studio
 
-Upload a CSV and explore data through a Flask and pandas backend and a responsive Chart.js frontend.
+Upload a CSV and explore data through a Python standard-library backend and a responsive Chart.js frontend. No Python packages are needed.
 
 ## Run
 
 ```bash
-python -m venv .venv
-# Activate the virtual environment for your shell
-pip install -r requirements.txt
 python app.py
 ```
 
-Open http://localhost:5000. Upload a CSV with a header row. Files are analyzed in memory and are not saved. Limit: 5 MB / 100,000 rows.
+Open http://localhost:5000. Requires Python 3.10 or newer. Upload a UTF-8 CSV with a header row. Files are analyzed in memory and are not saved. Limit: 5 MB / 100,000 rows.
 
 ## Features
 
